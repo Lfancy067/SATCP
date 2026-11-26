@@ -41,9 +41,9 @@ cpuStart = cputime;
 % fname = "input_Truss_3D_2members.txt";
 % fname = "input_Truss_3D_12members.txt";
 % fname = "input_LeeFrame-nelem20.txt";
-% fname = "input_arch-215deg.txt";
+fname = "input_arch-215deg.txt";
 % fname = "input_Arch_semicircle-nelem50-sym.txt";
-fname = "input_Arch_semicircle-nelem50-unsym.txt";
+% fname = "input_Arch_semicircle-nelem50-unsym.txt";
 
 outputDir = fullfile(pwd, 'data/present/');
 solutionFileName = 'solution_present.dat';
@@ -72,10 +72,6 @@ angleTol = 1.0e-8;
 % Maximum predicted turning angle, phi_max = 20 degrees.
 phiMax = 20.0 * pi / 180.0;
 
-% Corrector convergence and split-equation safeguards.
-absTol = 1.0e-6;
-denominatorTol = 1.0e-14;
-
 %% ------------------------------------------------------------------------
 % Read model and initialise finite-element variables
 % -------------------------------------------------------------------------
@@ -100,7 +96,7 @@ FtF = Fext' * Fext;
 Ds = loadincr;
 DsPrev = Ds;
 DsMax = Ds;
-DsMin = Ds;
+DsMin = abs(loadincr) / 1024.0; % Minimum starting load increment.
 
 loadfactor      = loadincr;
 loadfactorPrev  = 0.0;
@@ -116,6 +112,7 @@ dispFull = disp;
 
 countrestarts = 0;
 totalIters = 0;
+totalCorrections = 0;
 
 %% ------------------------------------------------------------------------
 % Predictor history retained only from accepted states
@@ -241,24 +238,14 @@ for loadStep = 1:maxloadSteps
 
         Rglobal = Rglobal + loadfactor * Fext;
 
-        [converged, du, dl, du1, correctionValid] = ...
-            solve_arclength_split( ...
+        [converged, du, dl, du1, correctionValid] = solve_arclength_split( ...
             acceptedStepIndex, neq, iter, Kglobal, Rglobal, ...
-            dof_force, Fext, assy4r, Du, Dl, Ds, ...
-            psi, absTol, denominatorTol);
+            dof_force, Fext, assy4r, Du, Dl, Ds, psi);
 
         totalIters = totalIters + 1;
 
-        if(~correctionValid)
-            if(verbose)
-                fprintf(['Invalid linear solve or split-equation ', ...
-                         'denominator; reject this attempted step.\n']);
-            end
-            break;
-        end
-
-        % A converged iterate requires no additional Newton correction.
-        if(converged)
+        % Reject an invalid correction before updating the trial state or history.
+        if(converged || ~correctionValid)
             break;
         end
 
@@ -272,6 +259,7 @@ for loadStep = 1:maxloadSteps
         % Apply the Newton correction.
         disp(assy4r) = disp(assy4r) + du;
         loadfactor = loadfactor + dl;
+        totalCorrections = totalCorrections + 1;
 
         Du(assy4r) = Du(assy4r) + du;
         Dl = Dl + dl;
@@ -284,7 +272,7 @@ for loadStep = 1:maxloadSteps
         % Establish the arc-length scale from the first accepted step.
         if(acceptedStepIndex == 1)
             Ds = sqrt(Du' * Du + psi * Dl * Dl * FtF);
-            DsMax = Ds;
+            DsMax = 1.0 * Ds;
             DsMin = Ds / 1024.0;
         end
 
@@ -339,7 +327,15 @@ for loadStep = 1:maxloadSteps
         countrestarts = countrestarts + 1;
 
         % Failed attempts do not modify accepted predictor history.
-        if(convergedPrev)
+        if(loadStepConverged == 0)
+            disp = dispPrev;
+            loadfactor = loadfactorPrev;
+            if(abs(Ds) <= DsMin)
+                error('Initial load step failed at the minimum load increment.');
+            end
+            Ds = sign(Ds) * max(0.25 * abs(Ds), DsMin);
+            fprintf("Retry first load step: Delta lambda = %g\n", Ds);
+        elseif(convergedPrev)
             Ds = max(Ds * 0.5, DsMin);
         else
             Ds = max(Ds * 0.25, DsMin);
@@ -356,6 +352,7 @@ end
 % -------------------------------------------------------------------------
 fprintf('Restart count = %d\n', countrestarts);
 fprintf('Total nonlinear iterations = %d\n', totalIters);
+fprintf('totalCorrections = %d\n', totalCorrections);
 fprintf('Converged load steps = %d\n', loadStepConverged);
 
 if((enableDatOutput || enableCpuSummaryOutput) && ~exist(outputDir, 'dir'))
@@ -396,6 +393,7 @@ if(enableCpuSummaryOutput)
     fprintf(fileID, 'path_file: %s\n', pathFileName);
     fprintf(fileID, 'cpu_time_seconds: %12.6f\n', cpuTime);
     fprintf(fileID, 'total_nonlinear_iterations: %d\n', totalIters);
+    fprintf(fileID, 'total_corrections: %d\n', totalCorrections);
     fprintf(fileID, 'converged_load_steps: %d\n', loadStepConverged);
     fprintf(fileID, 'restart_count: %d\n', countrestarts);
     fclose(fileID);

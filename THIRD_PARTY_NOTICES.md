@@ -17,9 +17,11 @@ This file records the principal third-party software and source material used by
 
 The upstream framework supplies finite element assembly routines, element formulations, benchmark input files and the baseline split arc-length corrector.
 
-The complete upstream framework is not redistributed in this repository. Users should obtain it directly from the upstream repository and then copy the released `main_arclength_Present.m` and `solve_arclength_split.m` into the corresponding MATLAB working directory.
+The complete upstream framework is not redistributed in this repository. Users should obtain it directly from the upstream repository and then copy the released `main_arclength_Present.m`, `main_arclength_ETP.m` and `solve_arclength_split.m` into the corresponding MATLAB working directory.
 
 `main_arclength_Present.m` and `solve_arclength_split.m` modify upstream MIT-licensed files. Their source headers retain Chennakesava Kadapa's copyright together with the notice covering Fan Liu's modifications. The released files implement SATCP, expose the unit reference-load response required by the approximate-tangent history, and add trial/commit and numerical-validity safeguards.
+
+`main_arclength_ETP.m` also adapts Kadapa's MIT-licensed MATLAB driver. Fan Liu's modifications implement the exact tangent predictor and retain the tangent response for retries from the same accepted state. The upstream copyright and permission notice is reproduced in `LICENSES/ArcLengthMethod-MIT.txt`, and the notice for the modifications is in `LICENSES/MIT.txt`.
 
 ## FEniCS-Shells
 

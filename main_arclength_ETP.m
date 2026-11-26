@@ -1,3 +1,15 @@
+% SPDX-FileCopyrightText: 2020 Chennakesava Kadapa
+% SPDX-FileCopyrightText: 2026 Fan Liu
+% SPDX-License-Identifier: MIT
+%
+% Based on Chennakesava Kadapa's ArcLengthMethod MATLAB framework.
+% https://github.com/chennachaos/ArcLengthMethod
+% Upstream MIT notice: LICENSES/ArcLengthMethod-MIT.txt
+% Modification MIT notice: LICENSES/MIT.txt
+%
+% Modifications by Fan Liu include the exact tangent predictor implementation
+% and reuse of the tangent response when retrying from the same accepted state.
+
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Exact tangent predictor (ETP), i.e. the standard tangent predictor.
 %
@@ -25,7 +37,7 @@ cpuStart = cputime;
 % fname = "input_Truss_3D_2members.txt";
 % fname = "input_Truss_3D_12members.txt";
 % fname = "input_LeeFrame-nelem20.txt";
-% fname = "input_arch-215deg.txt";
+fname = "input_arch-215deg.txt";
 % fname = "input_Arch_semicircle-nelem50-sym.txt";
 % fname = "input_Arch_semicircle-nelem50-unsym.txt";
 
@@ -34,7 +46,7 @@ solutionFileName = 'solution_exact_tangent_predictor.dat';
 pathFileName = 'Path_exact_tangent_predictor.dat';
 cpuSummaryFileName = 'cpu_time_exact_tangent_predictor.txt';
 
-enablePlot = false;
+enablePlot = true;
 enableDatOutput = false;
 enableCpuSummaryOutput = false;
 verbose = false;
@@ -62,16 +74,15 @@ Kglobal = zeros(neq,neq);
 Rglobal = zeros(neq,1);
 bf = [0.0 0.0];
 
-% Augmented spherical arc-length metric:
+% Augmented arc-length metric (psi = 0: cylindrical, psi = 1: spherical):
 % <z1,z2>_a = u1^T*u2 + psi*l1*l2*(Fext^T*Fext).
-% solve_arclength_split.m uses the same value psi = 1.0.
 psi = 1.0;
 FtF = Fext' * Fext;
 
 Ds = loadincr;
 DsPrev = Ds;
 DsMax = Ds;
-DsMin = Ds;
+DsMin = abs(loadincr) / 1024.0; % Minimum starting load increment.
 
 loadfactor      = loadincr;
 loadfactorPrev  = 0.0;
@@ -87,6 +98,7 @@ dispFull = disp;
 
 countrestarts = 0;
 totalIters = 0;
+totalCorrections = 0;
 
 % Exact unit reference-load response cached at the latest accepted state.
 % A failed attempt changes only Ds, so the same response can be rescaled
@@ -199,18 +211,20 @@ for loadStep = 1:maxloadSteps
 
         Rglobal = Rglobal + loadfactor * Fext;
 
-        [converged, du, dl] = solve_arclength_split( ...
+        [converged, du, dl, ~, correctionValid] = solve_arclength_split( ...
             acceptedStepIndex, neq, iter, Kglobal, Rglobal, ...
-            dof_force, Fext, assy4r, Du, Dl, Ds);
+            dof_force, Fext, assy4r, Du, Dl, Ds, psi);
 
         totalIters = totalIters + 1;
 
-        if(converged)
+        % Reject an invalid correction before updating the trial state.
+        if(converged || ~correctionValid)
             break;
         end
 
         disp(assy4r) = disp(assy4r) + du;
         loadfactor = loadfactor + dl;
+        totalCorrections = totalCorrections + 1;
 
         Du(assy4r) = Du(assy4r) + du;
         Dl = Dl + dl;
@@ -222,7 +236,7 @@ for loadStep = 1:maxloadSteps
     if(converged)
         if(acceptedStepIndex == 1)
             Ds = sqrt(Du' * Du + psi * Dl * Dl * FtF);
-            DsMax = Ds;
+            DsMax = 1.0 * Ds;
             DsMin = Ds / 1024.0;
         end
 
@@ -259,7 +273,15 @@ for loadStep = 1:maxloadSteps
     else
         countrestarts = countrestarts + 1;
 
-        if(convergedPrev)
+        if(loadStepConverged == 0)
+            disp = dispPrev;
+            loadfactor = loadfactorPrev;
+            if(abs(Ds) <= DsMin)
+                error('Initial load step failed at the minimum load increment.');
+            end
+            Ds = sign(Ds) * max(0.25 * abs(Ds), DsMin);
+            fprintf("Retry first load step: Delta lambda = %g\n", Ds);
+        elseif(convergedPrev)
             Ds = max(Ds * 0.5, DsMin);
         else
             Ds = max(Ds * 0.25, DsMin);
@@ -276,6 +298,7 @@ end
 % -------------------------------------------------------------------------
 fprintf('Restart count = %d\n', countrestarts);
 fprintf('Total nonlinear iterations = %d\n', totalIters);
+fprintf('totalCorrections = %d\n', totalCorrections);
 fprintf('Converged load steps = %d\n', loadStepConverged);
 
 if((enableDatOutput || enableCpuSummaryOutput) && ~exist(outputDir, 'dir'))
@@ -316,6 +339,7 @@ if(enableCpuSummaryOutput)
     fprintf(fileID, 'path_file: %s\n', pathFileName);
     fprintf(fileID, 'cpu_time_seconds: %12.6f\n', cpuTime);
     fprintf(fileID, 'total_nonlinear_iterations: %d\n', totalIters);
+    fprintf(fileID, 'total_corrections: %d\n', totalCorrections);
     fprintf(fileID, 'converged_load_steps: %d\n', loadStepConverged);
     fprintf(fileID, 'restart_count: %d\n', countrestarts);
     fclose(fileID);

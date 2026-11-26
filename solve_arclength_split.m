@@ -21,7 +21,7 @@ function [converged, du, dl, du1, correctionValid] = ...
     ~, Fext, assy4r, Du, Dl, ds, psi, absTol, denominatorTol)
 
     if nargin < 12 || isempty(psi)
-        psi = 1.0;
+        psi = 0.0;
     end
     if nargin < 13 || isempty(absTol)
         absTol = 1.0e-6;

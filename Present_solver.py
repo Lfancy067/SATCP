@@ -4,9 +4,9 @@
 # SATCP arc-length force-control solver for legacy FEniCS/DOLFIN.
 #
 # Associated manuscript:
-#   Fan Liu and Q. L. Duan,
-#   "A secant--approximate-tangent curvature predictor for arc-length
-#   tracing of geometrically nonlinear postbuckling paths".
+#   Fan Liu, Qinglin Duan, Dongyuan Gui, and Xida Fan,
+#   "A curvature-aware predictor with Newton information reuse for efficient
+#   arc-length tracing of geometrically nonlinear structural responses".
 #
 # The solver uses the public Python interface of legacy FEniCS/DOLFIN.
 # See README.md for dependencies, citation information, benchmark settings,
@@ -93,7 +93,8 @@ class force_control:
         Retained for compatibility with earlier solver interfaces.  It is not
         used because this implementation uses only the absolute combined norm.
     solver : str, optional
-        DOLFIN linear solver selector passed to ``solve``.
+        DOLFIN linear solver method. Direct solvers reuse the tangent factorisation
+        for both right-hand sides of each Newton correction.
     norm_tol, angle_tol : float, optional
         Numerical safeguards for normalization and angle construction.
     phi_max : float, optional
@@ -180,7 +181,7 @@ class force_control:
         # Before the first accepted step, all three arc-length values are
         # initialised from lmbda0 and reset after the first accepted step.
         self.delta_s_max = float(lmbda0)
-        self.delta_s_min = float(lmbda0)
+        self.delta_s_min = float(lmbda0) / 1024.0
 
         self.lmbda = 0.0
         self.__set_load_factor(self.lmbda)
@@ -381,26 +382,24 @@ class force_control:
             phi_target = self.phi_max
             phi_clipped_by_max = True
 
-        # The local plane is undefined when q_n and q_T are effectively
-        # parallel/antiparallel.  A non-positive predicted rotation also
-        # degenerates to the approximate tangent direction.
+        # Keep the tangent direction unless a valid rotation can be constructed.
+        direction = {
+            "u_pred_bar": u_tan_bar,
+            "lmbda_pred_bar": lmbda_tan_bar,
+            "kappa_now": kappa_now,
+            "kappa_rate": kappa_rate,
+            "phi_target": phi_target,
+            "phi_target_raw": phi_target_raw,
+            "phi_clipped_by_max": phi_clipped_by_max,
+            "theta": theta,
+            "used_tangent": True,
+        }
         if (
             theta <= self.angle_tol
             or theta >= pi - self.angle_tol
             or phi_target <= self.angle_tol
         ):
-            return {
-                "u_pred_bar": u_tan_bar,
-                "lmbda_pred_bar": lmbda_tan_bar,
-                "kappa_now": kappa_now,
-                "kappa_rate": kappa_rate,
-                "phi_target": phi_target,
-                "phi_target_raw": phi_target_raw,
-                "phi_clipped_by_max": phi_clipped_by_max,
-                "theta": theta,
-                "valid": True,
-                "used_tangent": True,
-            }
+            return direction
 
         sin_theta = sin(theta)
         u_forward = (
@@ -418,18 +417,7 @@ class force_control:
         ) = self.__standardize_increment(u_forward, lmbda_forward)
 
         if not forward_valid:
-            return {
-                "u_pred_bar": u_tan_bar,
-                "lmbda_pred_bar": lmbda_tan_bar,
-                "kappa_now": kappa_now,
-                "kappa_rate": kappa_rate,
-                "phi_target": phi_target,
-                "phi_target_raw": phi_target_raw,
-                "phi_clipped_by_max": phi_clipped_by_max,
-                "theta": theta,
-                "valid": True,
-                "used_tangent": True,
-            }
+            return direction
 
         u_pred = (
             cos(phi_target) * u_tan_bar
@@ -446,26 +434,11 @@ class force_control:
             _,
         ) = self.__standardize_increment(u_pred, lmbda_pred)
 
-        if not pred_valid:
-            u_pred_bar = u_tan_bar
-            lmbda_pred_bar = lmbda_tan_bar
-            pred_valid = True
-            used_tangent = True
-        else:
-            used_tangent = False
-
-        return {
-            "u_pred_bar": u_pred_bar,
-            "lmbda_pred_bar": lmbda_pred_bar,
-            "kappa_now": kappa_now,
-            "kappa_rate": kappa_rate,
-            "phi_target": phi_target,
-            "phi_target_raw": phi_target_raw,
-            "phi_clipped_by_max": phi_clipped_by_max,
-            "theta": theta,
-            "valid": pred_valid,
-            "used_tangent": used_tangent,
-        }
+        if pred_valid:
+            direction["u_pred_bar"] = u_pred_bar
+            direction["lmbda_pred_bar"] = lmbda_pred_bar
+            direction["used_tangent"] = False
+        return direction
 
     def __pure_curvature_predictor(self):
         u_tan_bar, lmbda_tan_bar, tangent_valid = (
@@ -478,11 +451,7 @@ class force_control:
             u_tan_bar, lmbda_tan_bar
         )
 
-        if not direction["valid"]:
-            direction["u_pred_bar"] = u_tan_bar
-            direction["lmbda_pred_bar"] = lmbda_tan_bar
-            mode = "tangent fallback"
-        elif direction["used_tangent"]:
+        if direction["used_tangent"]:
             mode = "tangent limit"
         elif direction["phi_clipped_by_max"]:
             mode = "phi_max clipped"
@@ -658,8 +627,20 @@ class force_control:
 
             du_1 = Vector()
             du_2 = Vector()
-            solve(K, du_1, self.F_ext_vec, self.solver)
-            solve(K, du_2, R, self.solver)
+            try:
+                if has_lu_solver_method(self.solver):
+                    # Reuse the factorisation of this Newton tangent for both right-hand sides.
+                    tangent_lu = LUSolver(K, self.solver)
+                    tangent_lu.solve(du_1, self.F_ext_vec)
+                    tangent_lu.solve(du_2, R)
+                else:
+                    solve(K, du_1, self.F_ext_vec, self.solver)
+                    solve(K, du_2, R, self.solver)
+            except RuntimeError as exc:
+                if self.counter != 0:
+                    raise
+                print("Initial load step linear solve failed:", exc)
+                break
 
             denominator = b + a.inner(du_1)
             if not isfinite(denominator) or abs(denominator) <= self.denominator_tol:
@@ -741,6 +722,12 @@ class force_control:
 
         else:
             self.restart_count += 1
+            if self.counter == 0:
+                self.__update_nodal_values(self.u_n)
+                self.lmbda = self.lmbda_n
+                self.__set_load_factor(self.lmbda)
+                if self.delta_s <= self.delta_s_min:
+                    raise RuntimeError("Initial load step failed at the minimum load increment.")
             if self.converged_prev:
                 self.delta_s = max(
                     0.5 * self.delta_s, self.delta_s_min

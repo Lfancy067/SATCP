@@ -11,6 +11,7 @@ This repository contains files distributed under different open-source licences.
 |---|---|
 | `Present_solver.py` | MIT; Fan Liu notice in `LICENSES/MIT.txt` |
 | `main_arclength_Present.m` | MIT; Kadapa upstream notice and Fan Liu modification notice |
+| `main_arclength_ETP.m` | MIT; Kadapa upstream notice and Fan Liu modification notice |
 | `solve_arclength_split.m` | MIT; Kadapa upstream notice and Fan Liu modification notice |
 | `Example6.py` | GNU LGPL-3.0-or-later |
 | `Example7.py` | GNU LGPL-3.0-or-later |
